@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -48,6 +49,56 @@ std::string Normalize(std::string p) {
     return out;
 }
 
+// The host file system's answers, kept: Chaos Theory looks up its text files (Core.deu, <map>.int and .deu, on D:
+// and T:) thousands of times while a level loads, most of them missing, and each look up asked the Switch's SD card a
+// few times, a missing name also for the whole listing of its directory: seconds of each load. A change the game
+// makes (a file or directory made, renamed or deleted) forgets all of it.
+struct Probe {
+    bool exists = false, dir = false;
+};
+std::mutex g_probe_mu;
+std::unordered_map<std::string, Probe> g_probes;
+std::unordered_map<std::string, std::unordered_map<std::string, std::string>> g_listings;  // dir -> UPPER -> name
+
+Probe ProbePath(const fs::path& p) {
+    std::string key = p.string();
+    {
+        std::lock_guard lock(g_probe_mu);
+        if (auto it = g_probes.find(key); it != g_probes.end()) return it->second;
+    }
+    std::error_code ec;
+    Probe r;
+    r.exists = fs::exists(p, ec);
+    r.dir = r.exists && fs::is_directory(p, ec);
+    std::lock_guard lock(g_probe_mu);
+    g_probes[key] = r;
+    return r;
+}
+
+// the real name of a directory's entry whose name matches want (upper case) but for case, empty when none
+std::string ListedName(const fs::path& dir, const std::string& want) {
+    std::string key = dir.string();
+    std::lock_guard lock(g_probe_mu);
+    auto it = g_listings.find(key);
+    if (it == g_listings.end()) {
+        std::unordered_map<std::string, std::string> names;
+        std::error_code ec;
+        for (auto& e : fs::directory_iterator(dir, ec)) {
+            std::string n = e.path().filename().string();
+            names.emplace(Upper(n), n);
+        }
+        it = g_listings.emplace(key, std::move(names)).first;
+    }
+    auto n = it->second.find(want);
+    return n == it->second.end() ? std::string() : n->second;
+}
+
+void ForgetProbes() {
+    std::lock_guard lock(g_probe_mu);
+    g_probes.clear();
+    g_listings.clear();
+}
+
 // host lookup that ignores case on file systems that do not
 fs::path MatchCase(const fs::path& dir, const std::vector<std::string>& parts) {
     fs::path cur = dir;
@@ -58,21 +109,12 @@ fs::path MatchCase(const fs::path& dir, const std::vector<std::string>& parts) {
             continue;
         }
         fs::path direct = cur / part;
-        std::error_code ec;
-        if (fs::exists(direct, ec)) {
+        if (ProbePath(direct).exists) {
             cur = direct;
             continue;
         }
-        bool found = false;
-        std::string want = Upper(part);
-        for (auto& e : fs::directory_iterator(cur, ec)) {
-            if (Upper(e.path().filename().string()) == want) {
-                cur = e.path();
-                found = true;
-                break;
-            }
-        }
-        if (!found) cur = direct;
+        std::string name = ListedName(cur, Upper(part));
+        cur = name.empty() ? direct : cur / name;
     }
     return cur;
 }
@@ -125,6 +167,7 @@ struct File : Object {
         if (delete_on_close) {
             std::error_code ec;
             fs::remove(host, ec);
+            ForgetProbes();
         }
     }
 };
@@ -557,8 +600,9 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
         return kObjectPathNotFound;
     }
     std::error_code ec;
-    bool exists = fs::exists(host, ec);
-    bool is_dir = exists && fs::is_directory(host, ec);
+    Probe probe = ProbePath(host);
+    bool exists = probe.exists;
+    bool is_dir = probe.dir;
     bool want_dir = options & 1;
     uint32_t info = 1;  // FILE_OPENED
     if (want_dir || is_dir) {
@@ -568,6 +612,7 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
                 return kObjectNameNotFound;
             }
             fs::create_directories(host, ec);
+            ForgetProbes();
             info = 2;
         } else if (disposition == 2) {
             IoStatus(iosb, kObjectNameCollision, 4);
@@ -624,6 +669,8 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
             return kInvalidParameter;
     }
     if (!exists) fs::create_directories(fs::path(host).parent_path(), ec);
+    // a file made or cut to nothing: what was known of the host files may be wrong now
+    if (!exists || mode[0] == 'w') ForgetProbes();
     FlushOpen(host);
     auto f = std::make_shared<File>();
     Open(*f, host, mode, std::string(mode) == "r+b" ? "rb" : nullptr);  // read only media
@@ -651,7 +698,7 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
     if (t.disc) return OpenOnDisc(t.entry, name, handle_out, iosb, 1, options);
     std::string host = t.host;
     std::error_code ec;
-    if (host.empty() || !fs::exists(host, ec)) {
+    if (host.empty() || !ProbePath(host).exists) {
         Count(Normalize(name), false, [](FileStat& s) { s.misses++; });
         LOG_FIRST(200, "missing %s", name.c_str());
         IoStatus(iosb, kObjectNameNotFound, 5);
@@ -661,7 +708,7 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
     f->host = host;
     f->xbox = Normalize(name);
     Count(f->xbox, false, [](FileStat& s) { s.opens++; });
-    f->dir = fs::is_directory(host, ec);
+    f->dir = ProbePath(host).dir;
     if (!f->dir) {
         FlushOpen(host);
         if (WantsWrite(a[1])) Open(*f, host, "r+b", "rb");
@@ -862,6 +909,7 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             if (host.empty()) return kObjectPathNotFound;
             if (f->fp) std::fflush(f->fp);
             fs::rename(f->host, host, ec);
+            ForgetProbes();
             if (ec) {
                 LOGW("NtSetInformationFile: rename %s to %s: %s", f->host.string().c_str(), host.c_str(),
                      ec.message().c_str());
@@ -974,7 +1022,7 @@ KERNEL_EXPORT(210, NtQueryFullAttributesFile, 2) {
     std::string name = ReadAnsiString(R32(a[0] + 4));
     Target t = Resolve(name, R32(a[0]));
     std::error_code ec;
-    bool found = t.disc ? t.entry != nullptr : !t.host.empty() && fs::exists(t.host, ec);
+    bool found = t.disc ? t.entry != nullptr : !t.host.empty() && ProbePath(t.host).exists;
     Count(Normalize(name), t.disc, [&](FileStat& s) { found ? s.queries++ : s.misses++; });
     if (!found) {
         LOG_FIRST(200, "missing %s", name.c_str());
@@ -989,6 +1037,7 @@ KERNEL_EXPORT(195, NtDeleteFile, 1) {
     std::string host = ResolvePath(ReadAnsiString(R32(a[0] + 4)), R32(a[0]));
     std::error_code ec;
     if (host.empty() || !fs::remove(host, ec)) return kObjectNameNotFound;
+    ForgetProbes();
     return kSuccess;
 }
 
