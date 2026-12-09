@@ -213,8 +213,13 @@ using namespace d3d;
 
 // device
 
+namespace {
+std::atomic<uint32_t> g_device_thread{0};  // the guest thread that made the device: the one that swaps the game's frames
+}  // namespace
+
 HLE_STDCALL(Direct3D_CreateDevice, 6) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_device_thread = kernel::Current()->id;
     uint32_t pp = a[4];
     uint32_t w = R32(pp), h = R32(pp + 4), fmt = R32(pp + 8), count = std::max<uint32_t>(R32(pp + 12), 1);
     uint32_t auto_depth = R32(pp + 0x20), depth_fmt = R32(pp + 0x24), interval = R32(pp + 0x30);
@@ -430,6 +435,19 @@ HLE_STDCALL(D3DDevice_GetDepthStencilSurface2, 0) {
 
 namespace {
 std::atomic<uint32_t> g_presents{0};
+// a loading screen's thread: Chaos Theory's draws and swaps in a loop that holds the lock the loading thread takes
+// for each piece it loads (0x5547D4). A Swap that waited out the frame rate cap there held that lock a frame each
+// time, and the level loaded one piece a frame: a minute for the cargo ship. Its Swaps neither wait nor show more
+// frames than the screen does; those in between are only drawn
+std::chrono::steady_clock::time_point g_side_shown;
+bool SideSwapShows() {
+    auto now = std::chrono::steady_clock::now();
+    uint32_t hz = port::RefreshRate();
+    auto period = std::chrono::nanoseconds(1000000000ull / (hz ? hz : 60));
+    if (now - g_side_shown < period) return false;
+    g_side_shown = now;
+    return true;
+}
 }  // namespace
 
 HLE_STDCALL(D3DDevice_Swap, 1) {
@@ -453,9 +471,11 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     if (gpu::g_splash != gpu::g_shown_splash)
         LOGI("d3d: frame %u shown %s, Swap from %08X", g_presents.load(), gpu::g_splash ? "4:3" : "full width", R32(ctx.esp));
     gpu::g_shown_splash = gpu::g_splash.load();
-    if (g_backend) g_backend->Present(SurfaceOf(g_buffers[1]), gpu::g_shown_splash);
+    // the device's thread swaps the game's frames; another thread's are a loading screen's
+    bool side = kernel::Current()->id != g_device_thread;
+    if (g_backend && (!side || SideSwapShows())) g_backend->Present(SurfaceOf(g_buffers[1]), gpu::g_shown_splash);
     g_fog = {};
-    app::Pace();
+    if (!side) app::Pace();
     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
     uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
     for (uint32_t i = g_buffer_count - 1; i > 0; i--) {
