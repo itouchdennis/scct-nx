@@ -5,6 +5,20 @@ yourself, from your own copy of the game ([docs/HOW_TO_BUILD.md](docs/HOW_TO_BUI
 scct-nx starts from [scda-nx](https://github.com/itouchdennis/scda-nx) v0.4.9; its changelog has the history of the
 shared code.
 
+## v0.4.0
+Faster level loads, the dialogue easier to hear, the clocks left to you and the fourth core.
+- Level loads about three times faster on the Switch (the cargo ship 65 s, now about 20 s): the loading screen's
+  frames no longer wait for the frame rate cap while they hold the lock the loading thread needs for each piece it
+  loads.
+- The game's look ups of its text files (thousands while a level loads, most of them missing) no longer each ask the
+  SD card: the answers are kept until the game makes, renames or deletes a file.
+- DIALOGUE BOOST in RECOMP OPTIONS (`dialogue_boost` in `scct.toml`): the dialogue, which the game plays on the
+  centre channel alone, raised by 0 to 12 dB, +6 dB by default; interrogations were drowned by the ambience.
+- The clocks are left to the system or your overclocking tool by default (`cpu_clock = 0`, CPU CLOCK "SYSTEM"); before
+  the port held the CPU at 1020 MHz. A `scct.toml` from an older version keeps its `cpu_clock = 1020`: set it to `0`.
+- Started through a HOME menu forwarder, the threads without a core of their own also run on core 3
+  (`SCDA_CORE3=0` keeps cores 0 to 2); started from the Homebrew Menu it stays at cores 0 to 2.
+
 ## v0.3.0
 The port's settings in the game's own options menu, and gyro aiming.
 - The settings in the game's options menu, as in Double Agent: Options > Recomp Options and Options > Controller,

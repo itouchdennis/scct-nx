@@ -40,6 +40,7 @@ respective owners.
 - [x] boots on the Switch
 - [x] menus, the briefing and into a mission (relaunch)
 - [x] the settings in the game's options menu, gyro aiming
+- [x] faster level loads, dialogue boost, core 3 with a forwarder
 - [ ] a whole mission, back to the menu
 - [ ] sound, input, saves
 - [ ] the builder image and a first release
