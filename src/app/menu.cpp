@@ -64,6 +64,7 @@ constexpr uint32_t kFpsCaps[] = {30, 60};
 constexpr uint32_t kFpsCaps[] = {30, 60, 75, 90, 120, 144, 165, 240, 360, kFpsCapRefresh, 0};
 #endif
 // the CPU clocks the Switch runs at, MHz
+constexpr uint32_t kDialogueBoosts[] = {0, 3, 6, 9, 12};  // dB
 constexpr uint32_t kCpuClocks[] = {0, 1020, 1224, 1428, 1581, 1785};  // 0: the system's (or an overclocking tool's)
 constexpr uint32_t kVersusFpsCaps[] = {30, 60, 75, 90, 120, 144, 165, kVersusMaxFps, kFpsCapRefresh, 0};
 // co-op steps last whole ms, so each rate is the top of its step: 1000/rate rounds down to the same period
@@ -333,6 +334,7 @@ std::atomic<uint32_t> g_revision{0};
 void Changed(bool display) {
     if (display) ApplyDisplay();
     audio::SetOutputMode(Get().audio_output);
+    audio::SetDialogueBoost(Get().dialogue_boost);
     Save();
     g_revision++;
 }
@@ -347,7 +349,7 @@ enum RowId {
     kSensitivityVertical, kPadDeadZone, kPadHorizontal, kPadVertical, kPadAimHorizontal, kPadAimVertical,
     kVibration, kGyroAiming, kGyroSensitivity, kGyroAxis, kGyroButton, kGyroButtonMode, kGyroRecenter, kGyroCalibrate,
     kTextureReplacement, kTextureDumping, kDumpFormat, kSwapAB, kSwapXY, kGyroAimOnly,
-    kGyroInvertX, kCpuClock
+    kGyroInvertX, kCpuClock, kDialogueBoost
 };
 
 using rows::Kind;
@@ -427,6 +429,7 @@ constexpr Row kSettingsRows[] = {
     {Kind::Value, kPauseOnFocusLoss, "PAUSE ON FOCUS LOSS"},
     {Kind::Value, kLanguage, "LANGUAGE"},
     {Kind::Value, kAudioOutput, "AUDIO OUTPUT"},
+    {Kind::Value, kDialogueBoost, "DIALOGUE BOOST"},
     {Kind::Value, kTickRate, "COOP TICK RATE"},
     {Kind::Value, kInputDelay, "COOP MIN INPUT DELAY"},
     {Kind::Text, kJoinIp, kVersus ? "VERSUS JOIN IP" : "COOP JOIN IP"},
@@ -737,6 +740,12 @@ void StepGeneralRow(int id, int step, Settings& s, char (&text)[64]) {
         case kAudioOutput:
             std::snprintf(text, sizeof(text), "%s", kAudioOutputNames[StepTable(kAudioOutputs, s.audio_output, step)]);
             break;
+        case kDialogueBoost: {
+            uint32_t db = kDialogueBoosts[StepTable(kDialogueBoosts, s.dialogue_boost, step)];
+            if (!db) std::snprintf(text, sizeof(text), "OFF");
+            else std::snprintf(text, sizeof(text), db == 6 ? "+%u DB (DEFAULT)" : "+%u DB", db);
+            break;
+        }
         case kTickRate: {
             uint32_t rate = kTickRates[StepTable(kTickRates, s.coop_tick_rate, step)];
             if (rate) std::snprintf(text, sizeof(text), "%u HZ", rate);

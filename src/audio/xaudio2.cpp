@@ -210,6 +210,9 @@ void SetOutputMode(uint32_t mode) {
     if (g_mode.exchange(mode) != mode) g_mode_changed = true;
 }
 
+// Windows keeps the console's fold; the setting is the Switch's and Linux's for now
+void SetDialogueBoost(uint32_t) {}
+
 void SetPaused(bool paused) { g_paused = paused; }
 
 void StartOutput(std::function<void(float*, uint32_t)> render) {

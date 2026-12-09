@@ -185,6 +185,8 @@ void Load() {
     if (known || language == "auto") s.language = language;
     s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
     audio::SetOutputMode(s.audio_output);
+    s.dialogue_boost = std::min<uint32_t>(t["dialogue_boost"].value_or(s.dialogue_boost), 12);
+    audio::SetDialogueBoost(s.dialogue_boost);
     s.coop_tick_rate = t["coop_tick_rate"].value_or(s.coop_tick_rate);
     s.coop_input_delay_floor = t["coop_input_delay_floor_ms"].value_or(s.coop_input_delay_floor);
     s.join_ip = t["join_ip"].value_or(s.join_ip);
@@ -288,6 +290,7 @@ toml::table Table() {
                   {"pause_on_focus_loss", s.pause_on_focus_loss},
                   {"language", s.language},
                   {"audio_output", int64_t(s.audio_output)},
+                  {"dialogue_boost", int64_t(s.dialogue_boost)},
                   {"coop_tick_rate", int64_t(s.coop_tick_rate)},
                   {"coop_input_delay_floor_ms", int64_t(s.coop_input_delay_floor)},
                   {"join_ip", s.join_ip},

@@ -108,6 +108,7 @@ struct Settings {
     bool pause_on_focus_loss = true;  // the game and its sound stop while the window is in the background
     std::string language = "auto";   // "auto" (the Windows display language) or one of kLanguages
     uint32_t audio_output = 0;       // audio::kOutputAuto, kOutputStereo, kOutputSurround or kOutputMono
+    uint32_t dialogue_boost = 6;     // dB the centre channel (the dialogue) is raised by, 0 to 12
     uint32_t coop_tick_rate = 60;          // co-op step frequency, Hz; 0 is the game's 22
     uint32_t coop_input_delay_floor = 20;  // ms, the game's 50
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks

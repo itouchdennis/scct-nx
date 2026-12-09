@@ -46,16 +46,20 @@ std::atomic<bool> g_surround{false};
 std::atomic<bool> g_mono{false};
 std::atomic<uint32_t> g_mode{kOutputAuto};
 std::atomic<bool> g_paused{false};
+std::atomic<float> g_centre_gain{1.0f};  // SetDialogueBoost
 
 // the 5.1 frames into the device's channels: 6 as they are, else the stereo (or mono) fold
 void Fold(const float* in, float* out, uint32_t frames, int channels, bool mono) {
+    const float centre = g_centre_gain.load(std::memory_order_relaxed);
     if (channels == int(kChannels)) {
         std::copy(in, in + frames * kChannels, out);
+        for (uint32_t i = 0; i < frames; i++) out[i * kChannels + Centre] *= centre;
     } else {
         float* o = out;
+        const float fold = kCentreFold * centre;
         for (uint32_t i = 0; i < frames; i++, in += kChannels) {
-            float l = (in[FrontLeft] + kCentreFold * in[Centre] + kBackFold * in[BackLeft]) * kFoldGain;
-            float r = (in[FrontRight] + kCentreFold * in[Centre] + kBackFold * in[BackRight]) * kFoldGain;
+            float l = (in[FrontLeft] + fold * in[Centre] + kBackFold * in[BackLeft]) * kFoldGain;
+            float r = (in[FrontRight] + fold * in[Centre] + kBackFold * in[BackRight]) * kFoldGain;
             if (mono || channels == 1) l = r = (l + r) * 0.5f;
             *o++ = l;
             if (channels > 1) *o++ = r;
@@ -200,6 +204,7 @@ bool IsSurround() { return g_surround; }
 bool IsMono() { return g_mono; }
 // the device opens once at boot with the setting then, the fold follows a change at once
 void SetOutputMode(uint32_t mode) { g_mode = mode; }
+void SetDialogueBoost(uint32_t db) { g_centre_gain = std::pow(10.0f, float(std::min<uint32_t>(db, 12)) / 20.0f); }
 void SetPaused(bool paused) { g_paused = paused; }
 
 void StartOutput(std::function<void(float*, uint32_t)> render) {
