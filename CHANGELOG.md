@@ -5,6 +5,17 @@ yourself, from your own copy of the game ([docs/HOW_TO_BUILD.md](docs/HOW_TO_BUI
 scct-nx starts from [scda-nx](https://github.com/itouchdennis/scda-nx) v0.4.9; its changelog has the history of the
 shared code.
 
+## v0.4.1
+Higher frame rates where a scene draws a lot.
+- Rooms and corridors with many lights run faster on the Switch: a corridor on the cargo ship with about 2700 draws a
+  frame went from 28 fps to 32-33 fps (Switch OLED, CPU above 1600 MHz).
+- Each draw now sends only the shader constants it reads instead of about 5 KB every time, and the memory they are
+  streamed through is twice as large (64 MB): it was full in less than two frames, and the renderer stopped to wait for
+  the GPU in the middle of a frame.
+- Handing the game's graphics state to the render thread takes less work for each draw.
+- What limits the frame rate in such scenes now is the CPU speed. If you use an overclocking tool, a higher CPU clock
+  helps there.
+
 ## v0.4.0
 Faster level loads, the dialogue easier to hear, the clocks left to you and the fourth core.
 - Level loads about three times faster on the Switch (the cargo ship 65 s, now about 20 s): the loading screen's
