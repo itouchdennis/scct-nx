@@ -291,6 +291,19 @@ static bool HandOver(Object& o) {
     return false;
 }
 
+uint32_t Wait(const ObjectRef& obj, int64_t timeout, bool alertable) {
+    {
+        std::lock_guard<std::mutex> lock(g_dispatch);
+        const uint32_t me = Me();
+        if (obj && Satisfied(*obj, me)) {
+            if (timeout == 0) g_polls.fetch_add(1, std::memory_order_relaxed);
+            Consume(*obj, me);
+            return kWait0;
+        }
+    }
+    return Wait({obj}, false, timeout, alertable);
+}
+
 int32_t SetEvent(Object& o) {
     std::lock_guard<std::mutex> lock(g_dispatch);
     int32_t old = o.signal;
