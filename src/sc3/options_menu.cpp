@@ -14,6 +14,7 @@
 #include "app/translations.h"
 #include "core/input.h"
 #include "core/log.h"
+#include "game/console.h"
 #include "xdk/hle.h"
 
 using namespace kernel;
@@ -548,11 +549,15 @@ void MenuTick(X86Context& ctx) {
 // the viewport's input update (vtable slot, as Double Agent's sub_0004B525): our tick after it, below a scratch block
 X86_EXTERN_FUNC(__imp__sub_0002449E);
 X86_FUNC(sub_0002449E) {
+    uint32_t viewport = ctx.ecx;
     __imp__sub_0002449E(ctx, base);
     uint32_t esp = ctx.esp;
     ctx.esp = ((esp - 0x40) & ~0xFu) - 0x10;
     uint32_t eax = ctx.eax;
     MenuTick(ctx);
+    // viewport +0x18 client, client +0x28 engine
+    uint32_t client = R32(viewport + 0x18), engine = client ? R32(client + 0x28) : 0;
+    if (engine) game::RunCommands(ctx, engine, viewport);
     ctx.eax = eax;
     ctx.esp = esp;
 }
