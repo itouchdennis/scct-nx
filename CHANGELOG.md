@@ -5,6 +5,31 @@ yourself, from your own copy of the game ([docs/HOW_TO_BUILD.md](docs/HOW_TO_BUI
 scct-nx starts from [scda-nx](https://github.com/itouchdennis/scda-nx) v0.4.9; its changelog has the history of the
 shared code.
 
+## v0.5.0
+The speed work of Double Agent v0.5.0, carried over to Chaos Theory.
+- **Faster game code.** The game's own code is what limits the frame rate in busy scenes, and the reworked recompiler
+  makes it cheaper to run.
+  - The game's registers and its floating point stack are plain local variables now, instead of memory written and read
+    back around every step. The recompiler follows them through all 30,000 functions of the game and passes on only what
+    a function really uses: about 104,000 of 158,000 register saves are gone.
+  - The game's vector arithmetic runs four lanes at once instead of one after the other.
+  - The lock around the Direct3D calls costs far less, and waits for something that is free no longer allocate memory.
+- **Dense smoke, fog and snow cost less.** While a frame has many layers of them over one another they are drawn at half
+  the resolution and laid over the picture along the edges of what stands in them; everything else stays at the full
+  resolution (seen and measured in Double Agent's snow storms).
+- **No more stops for the exposure.** The game reads the picture's brightness back to adapt to it. With the GPU busy the
+  port could stop everything until the GPU was done; now a finished copy is always there.
+- **How much it brings:** in the cargo ship's corridor from v0.4.1 the game's thread has 4% less to do a frame on the PC
+  (6.42 to 6.19 ms). On the Switch it was played on an OLED and ran smoothly, in a build with a recorded profile (next
+  point); there is no like for like measurement of the Switch yet.
+- **For your own builds:**
+  - The first build after this update makes all of the game code again and takes as long as a first one.
+  - `SCDA_PGO` (`switch/build.sh`, `cmake/portable.cmake`) optimizes the game code with a profile you record on Linux. It
+    is off by default, and no profile is shared: it is made from the game.
+- **For testing** (Linux): `SCDA_CONSOLE="6:open 07_Battery"` runs a console command six seconds after the start,
+  `SCDA_DRAW_PIXELS=n` logs the pixels each draw paints in every nth frame, and `SCDA_SOFT=0` turns the half resolution
+  layer off.
+
 ## v0.4.1
 Higher frame rates where a scene draws a lot.
 - Rooms and corridors with many lights run faster on the Switch: a corridor on the cargo ship with about 2700 draws a

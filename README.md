@@ -41,9 +41,10 @@ respective owners.
 - [x] menus, the briefing and into a mission (relaunch)
 - [x] the settings in the game's options menu, gyro aiming
 - [x] faster level loads, dialogue boost, core 3 with a forwarder
+- [x] the recompiler and renderer work of Double Agent v0.5.0: less to do for the game's thread, dense smoke and snow cheaper
 - [ ] a whole mission, back to the menu
 - [ ] sound, input, saves
-- [ ] the builder image and a first release
+- [x] the builder image and a first release
 
 Versus (`sc3_adv.xbe`) and the launcher are not part of it.
 
