@@ -22,7 +22,7 @@ def body(text, start):
 
 
 def main():
-    gen, roots = Path(sys.argv[1]), sys.argv[2:] or ["src/game", "src/xdk", "src/app", "src/gpu", "src/port"]
+    gen, roots = Path(sys.argv[1]), sys.argv[2:] or ["src/game", "src/sc3", "src/xdk", "src/app", "src/gpu", "src/port"]
     passed, inside = {}, {}
     for f in gen.glob("x86_recomp.*.cpp"):
         at = ""
