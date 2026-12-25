@@ -158,6 +158,9 @@ struct Tex {
     uint32_t levels = 1;
     uint64_t sig = 0;
     uint64_t frame = 0;
+    uint64_t epoch = 0;   // of the last look
+    uint64_t quick = 0;   // sample of the bytes
+    uint32_t calm = 0;    // looks in a row without a change
     bool norm = false;  // a normalization cube
 };
 
@@ -303,7 +306,14 @@ constexpr size_t kRingSize = 64u << 20;
 constexpr int kBuildThreads = 3;
 #endif
 constexpr size_t kSegment = kRingSize / kSegments;
-constexpr uint32_t kSubmits = 8;           // command buffers in turn
+// textures, see QuickLook
+constexpr uint32_t kCalmLooks = 60;
+constexpr uint32_t kWholeEvery = 8;
+constexpr uint32_t kQuickSamples = 16;  // 64 bytes each
+constexpr uint32_t kVertexCopies = 4096;  // a power of two
+// a vertex copy is read again while the ring is at most this many segments further
+constexpr uint32_t kCopySegments = kSegments / 2;
+constexpr uint32_t kSubmits = 16;          // command buffers in turn
 constexpr size_t kFramesQueued = 2;        // presents the GPU may be behind
 constexpr char kBinaryMagic[8] = {'S', 'C', 'D', 'A', 'V', 'K', '1', 0};
 
@@ -396,6 +406,8 @@ private:
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         uint64_t serial = 0;  // in flight while above done_
+        bool timed = false;   // its two timestamps are to be read
+        bool shows = false;   // it waited for a swap chain image
     };
 
     // command buffers, the ring, ordering
@@ -475,6 +487,7 @@ private:
     // textures
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, DrawTextures& stages);
+    bool QuickLook(Tex& tx, const TextureDesc& d, uint32_t total, uint64_t epoch);
     VkImageView BindGuestTexture(int stage, const TextureDesc& d, const FormatInfo& fi, DrawTextures& stages);
     bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi);
     void UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* p);
@@ -503,6 +516,14 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkCommandPool pool_ = VK_NULL_HANDLE;
     std::array<Submission, kSubmits> subs_;
+
+    // what the GPU does, by the timestamps around each submission, while profiling is on
+    void ReadGpuTimes(Submission& sub, uint32_t slot);
+    VkQueryPool gpu_pool_ = VK_NULL_HANDLE;
+    double gpu_tick_ms_ = 0;
+    uint64_t gpu_end_ = 0;
+    double gpu_scene_ms_ = 0, gpu_show_ms_ = 0;  // busy with the scene, with the swap chain image
+    double gpu_starve_ms_ = 0, gpu_display_ms_ = 0;  // idle before the scene's commands, before the swap chain image
     uint32_t cur_ = 0;
     uint64_t serial_ = 1;  // the command buffer being recorded
     uint64_t done_ = 0;    // the GPU has finished every serial up to here
@@ -515,6 +536,29 @@ private:
     size_t ring_off_ = 0;
     uint32_t segment_ = 0;
     uint64_t segment_serial_[kSegments] = {};
+    uint64_t turns_ = 0;  // segments begun so far
+    // the guest vertices this frame has in the ring: a level draws the same buffer again for every pass and light
+    struct VertexCopy {
+        const uint8_t* src = nullptr;
+        uint32_t bytes = 0;
+        uint64_t frame = 0;  // presents_ + 1
+        uint64_t count = 0;  // DirtyCount when last checked
+        uint64_t epoch = 0;
+        uint64_t waited = 0;  // WaitedCount when copied
+        size_t off = 0;
+        uint64_t turn = 0;  // turns_ when copied
+    };
+    std::vector<VertexCopy> vertex_copies_ = std::vector<VertexCopy>(kVertexCopies);
+    bool reuse_ = true;  // SCDA_REUSE=0 copies and hashes everything every time
+    // the last two draws' constants, and where the last ones are in the ring
+    DrawConstants constants_[2];
+    int constants_at_ = 0;
+    size_t constants_bytes_ = 0;
+    uint64_t constants_turn_ = 0;
+    Alloc constants_up_;
+    uint64_t copies_made_ = 0, copies_reused_ = 0;
+    bool ReuseVertices(const VertexBuffer& b, VertexCopy& c);
+    void KeepVertices(const VertexBuffer& b, VertexCopy& c, size_t off);
     VkDeviceSize ubo_align_ = 256;
     vk::Buffer readback_;
     float scale_ = 1.0f;  // targets' host size over the console's
@@ -769,6 +813,20 @@ bool VkBackend::Init(uint32_t width, uint32_t height) {
         return false;
     }
     if (!Swapchain()) return false;
+    if (const char* e = std::getenv("SCDA_REUSE")) reuse_ = std::atoi(e) != 0;
+    if (app::ProfilingWanted()) {
+        VkQueryPoolCreateInfo ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        ci.queryCount = kSubmits * 2;
+        VkPhysicalDeviceProperties props;
+        fn.vkGetPhysicalDeviceProperties(dev_.phys, &props);
+        gpu_tick_ms_ = double(props.limits.timestampPeriod) * 1e-6;
+#ifdef SCDA_SWITCH
+        // the X1's counter runs at 384/614.4 of what the driver says: 60 frames a second came out as 10.4 ms each
+        gpu_tick_ms_ *= 1.6;
+#endif
+        if (fn.vkCreateQueryPool(dev_.dev, &ci, nullptr, &gpu_pool_) != VK_SUCCESS) gpu_pool_ = VK_NULL_HANDLE;
+    }
     Begin();
 
     // what a stage without a texture samples: zeros, as a null descriptor gives them on D3D12
@@ -805,15 +863,31 @@ void VkBackend::Begin() {
         fn.vkWaitForFences(dev_.dev, 1, &sub.fence, VK_TRUE, UINT64_MAX);
         done_ = sub.serial;
     }
+    ReadGpuTimes(sub, cur_);
     fn.vkResetFences(dev_.dev, 1, &sub.fence);
     fn.vkResetCommandBuffer(sub.cmd, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     fn.vkBeginCommandBuffer(sub.cmd, &bi);
+    if (gpu_pool_) {
+        fn.vkCmdResetQueryPool(sub.cmd, gpu_pool_, cur_ * 2, 2);
+        fn.vkCmdWriteTimestamp(sub.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpu_pool_, cur_ * 2);
+    }
     recorded_ = false;
     fixed_ = false;
     vin_set_ = false;
     bound_vs_ = bound_ps_ = VK_NULL_HANDLE;
+}
+
+void VkBackend::ReadGpuTimes(Submission& sub, uint32_t slot) {
+    if (!sub.timed) return;
+    sub.timed = false;
+    uint64_t t[2] = {};
+    if (fn.vkGetQueryPoolResults(dev_.dev, gpu_pool_, slot * 2, 2, sizeof(t), t, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return;
+    if (t[1] > t[0]) (sub.shows ? gpu_show_ms_ : gpu_scene_ms_) += double(t[1] - t[0]) * gpu_tick_ms_;
+    if (gpu_end_ && t[0] > gpu_end_) (sub.shows ? gpu_display_ms_ : gpu_starve_ms_) += double(t[0] - gpu_end_) * gpu_tick_ms_;
+    gpu_end_ = t[1];
 }
 
 // the command buffer to the queue, the next one begun; its serial
@@ -823,6 +897,11 @@ uint64_t VkBackend::Submit(VkSemaphore wait, VkSemaphore signal) {
         rendering_ = false;
     }
     Submission& sub = subs_[cur_];
+    if (gpu_pool_) {
+        fn.vkCmdWriteTimestamp(sub.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpu_pool_, cur_ * 2 + 1);
+        sub.timed = true;
+        sub.shows = wait != VK_NULL_HANDLE;
+    }
     fn.vkEndCommandBuffer(sub.cmd);
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -911,12 +990,17 @@ VkBackend::Alloc VkBackend::Upload(size_t size, size_t align) {
         // the segment is done: the next one waited for. The old one is the command buffer's recording after that
         // wait (which may submit): a draw half streamed reads it from there
         uint32_t old = segment_;
+        const uint64_t was = serial_;
         segment_ = (segment_ + 1) % kSegments;
+        turns_++;
         if (uint64_t s = segment_serial_[segment_]; s > done_) {
             auto timed = Time(kRingWait);
             WaitSerial(s);
         }
         segment_serial_[old] = serial_;
+        // the draw may also read a vertex copy from a segment before
+        for (uint64_t& s : segment_serial_)
+            if (s == was) s = serial_;
         off = segment_ * kSegment;
     }
     ring_off_ = off + size;
@@ -1865,6 +1949,26 @@ void VkBackend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& f
     }
 }
 
+// A texture long unchanged and not locked since: a small sample of its bytes, and all of MemSig every kWholeEvery
+// frames, not in the same frame for all of them. True when it is as it was.
+bool VkBackend::QuickLook(Tex& tx, const TextureDesc& d, uint32_t total, uint64_t epoch) {
+    if (!reuse_ || tx.calm < kCalmLooks || epoch != tx.epoch || total <= kQuickSamples * 64) return false;
+    if ((presents_ + (d.data >> 12)) % kWholeEvery == 0) return false;
+    const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
+    uint64_t quick = total;
+    for (uint32_t i = 0; i < kQuickSamples; i++)
+        quick = Hash(p + uint64_t(total - 64) * i / (kQuickSamples - 1), 64, quick);
+    const bool still = tx.quick == quick;
+    tx.quick = quick;
+#ifdef SCDA_CHECK_COPIES
+    static uint64_t looks = 0, late = 0;
+    if (still && (MemSig(d.data, total) ^ epoch) != tx.sig) late++;
+    if (++looks % 50000 == 0) LOGR("check: %llu quick looks at textures, %llu saw a change late",
+                                   (unsigned long long)looks, (unsigned long long)late);
+#endif
+    return still;
+}
+
 VkImageView VkBackend::BindGuestTexture(int stage, const TextureDesc& d, const FormatInfo& fi, DrawTextures& stages) {
     TexInfo& info = stages.info[stage];
     if (fi.host == Host::None) return VK_NULL_HANDLE;
@@ -1877,7 +1981,16 @@ VkImageView VkBackend::BindGuestTexture(int stage, const TextureDesc& d, const F
     // cheap change check once per frame: lock epochs plus a sample of the bytes
     if (tx.frame != presents_ + 1 || !same) {
         tx.frame = presents_ + 1;
-        uint64_t sig = MemSig(d.data, TotalSize(d)) ^ DirtyEpoch(d.data);
+        const uint32_t total = TotalSize(d);
+        const uint64_t epoch = DirtyEpoch(d.data);
+        if (same && QuickLook(tx, d, total, epoch)) {
+            stages.levels[stage] = tx.levels;
+            if (fi.depth) info.shadow = ShadowDepthKind(d.format);
+            return tx.img.view;
+        }
+        uint64_t sig = MemSig(d.data, total) ^ epoch;
+        tx.epoch = epoch;
+        tx.calm = sig == tx.sig && same ? tx.calm + 1 : 0;
         if (sig != tx.sig || !same) {
             tx.sig = sig;
             UploadTexture(tx, d, fi, static_cast<const uint8_t*>(kernel::HostPtr(d.data)));
@@ -2102,6 +2215,39 @@ void VkBackend::BindShaders(VkShaderEXT vs, VkShaderEXT ps) {
     bound_ps_ = ps;
 }
 
+// The copy in the ring still holds these vertices: before the title writes over vertices it has drawn it locks the
+// buffer, which marks it, or waits for a fence behind the draw. SCDA_CHECK_COPIES (a define) compares every byte.
+// Comparing even a few of them here would cost as much as the copy: they are out of the cache.
+bool VkBackend::ReuseVertices(const VertexBuffer& b, VertexCopy& c) {
+    if (c.src != b.src || c.frame != presents_ + 1 || c.bytes < b.bytes) return false;
+    if (turns_ - c.turn > kCopySegments || c.waited != WaitedCount()) return false;
+    if (uint64_t n = DirtyCount(); n != c.count) {
+        if (DirtyEpoch(b.guest) != c.epoch) return false;
+        c.count = n;
+    }
+#ifdef SCDA_CHECK_COPIES
+    static uint64_t hits = 0, bad = 0;
+    if (std::memcmp(ring_.mem.map + c.off, b.src, b.bytes) && bad++ < 20)
+        LOGR("check: %u vertex bytes of buffer %08X changed unseen", b.bytes, b.guest);
+    if (++hits % 200000 == 0) LOGR("check: %llu vertex copies used again, %llu wrong",
+                                   (unsigned long long)hits, (unsigned long long)bad);
+#endif
+    if (turns_ != c.turn) segment_serial_[c.off / kSegment] = serial_;  // this command buffer reads it too
+    return true;
+}
+
+// before the copying: a mark or a write from here on is seen at the next look
+void VkBackend::KeepVertices(const VertexBuffer& b, VertexCopy& c, size_t off) {
+    c.src = b.src;
+    c.bytes = b.bytes;
+    c.frame = presents_ + 1;
+    c.count = DirtyCount();
+    c.epoch = DirtyEpoch(b.guest);
+    c.waited = WaitedCount();
+    c.off = off;
+    c.turn = turns_;
+}
+
 bool VkBackend::UploadVertices(const Assembled& a, Vertices& v) {
     // what the draw addresses past a buffer's end is undefined in Vulkan, where D3D12 gives 0: every buffer reaches
     // the last vertex read, zeros after the guest's
@@ -2121,7 +2267,21 @@ bool VkBackend::UploadVertices(const Assembled& a, Vertices& v) {
             LOG_FIRST(8, "vk: %llu bytes of vertices in one draw, left out", (unsigned long long)need);
             return false;
         }
+        const bool keep = reuse_ && b.guest && b.src && need == b.bytes && !Streamed(b.guest);
+        VertexCopy* c = nullptr;
+        if (keep) {
+            uint64_t h = uint64_t(uintptr_t(b.src)) * 0x9E3779B97F4A7C15ull;
+            c = &vertex_copies_[size_t(h >> 40) & (kVertexCopies - 1)];
+            if (ReuseVertices(b, *c)) {
+                v.buf[i] = ring_.buffer;
+                v.off[i] = c->off;
+                copies_reused_++;
+                continue;
+            }
+        }
+        copies_made_++;
         Alloc vb = Upload(size_t(need), 16);
+        if (c) KeepVertices(b, *c, vb.off);
         if (b.src) std::memcpy(vb.cpu, b.src, b.bytes);
         if (need > b.bytes) std::memset(vb.cpu + b.bytes, 0, size_t(need - b.bytes));
         v.buf[i] = vb.buffer;
@@ -2261,7 +2421,8 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             vc = Upload(vsc_bytes, size_t(ubo_align_));
         }
         std::memcpy(vc.cpu, reinterpret_cast<const uint8_t*>(s.vsc.data()) + vsc_skip, vsc_bytes - vsc_skip);
-        DrawConstants c;
+        // built beside the last draw's: every other draw has the same
+        DrawConstants& c = constants_[constants_at_ ^= 1];
         std::memset(&c, 0, dc_bytes);
         FillSurfaceConstants(s, size, c);
         FillCombinerConstants(s, c);
@@ -2272,8 +2433,16 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             FillTransformConstants(s, size, c);
             FillLightConstants(s, sh.fk, c);
         }
-        dc = Upload(dc_bytes, size_t(ubo_align_));
-        std::memcpy(dc.cpu, &c, dc_bytes);
+        if (reuse_ && constants_turn_ == turns_ && constants_bytes_ == dc_bytes &&
+            !std::memcmp(&c, &constants_[constants_at_ ^ 1], dc_bytes)) {
+            dc = constants_up_;
+        } else {
+            dc = Upload(dc_bytes, size_t(ubo_align_));
+            std::memcpy(dc.cpu, &c, dc_bytes);
+            constants_up_ = dc;
+            constants_bytes_ = dc_bytes;
+            constants_turn_ = turns_;
+        }
     }
     Vertices verts;
     {
@@ -2819,6 +2988,16 @@ void VkBackend::CountFps() {
             LOGR("vk: the render thread ran on a CPU %.0f ms of %.0f ms (%.0f%%)", double(cpu - log_cpu_) / 1e6, wall,
                  100.0 * double(cpu - log_cpu_) / 1e6 / wall);
         log_cpu_ = cpu;
+        if (gpu_pool_) {
+            double n = double(frames);
+            LOGR("gpu: ms a frame: scene %.2f, to the display %.2f; idle: no work %.2f, no image %.2f; %s",
+                 gpu_scene_ms_ / n, gpu_show_ms_ / n, gpu_starve_ms_ / n, gpu_display_ms_ / n,
+                 port::Clocks().c_str());
+            gpu_scene_ms_ = gpu_show_ms_ = gpu_starve_ms_ = gpu_display_ms_ = 0;
+        }
+        LOGR("vk: a frame: %.0f vertex copies, %.0f used again", double(copies_made_) / double(frames),
+             double(copies_reused_) / double(frames));
+        copies_made_ = copies_reused_ = 0;
         LOGR("vk: a frame: %.1f texture uploads (%.0f KB), %.2f shader compiles, %.1f targets changed size", double(tex_uploads_) / double(frames),
              double(tex_upload_bytes_) / 1024.0 / double(frames), double(compiles_.exchange(0)) / double(frames),
              double(reused_) / double(frames));
@@ -3025,6 +3204,8 @@ void VkBackend::Present(const Surface& front, bool pillarbox) {
         if (const vk::Image* aa = Smaa(*t)) shown = aa->view;
     }
 
+    // the scene to the GPU now: only what follows has to wait for the display to give an image back
+    if (rendering_ || recorded_) Submit();
     // the uniforms first, then the swap chain image
     float c[20] = {0, 0, 1, 1, gamma_ ? 1.0f : 0.0f, 0, 1, 1};
     uint32_t mode = set.colour_blind;

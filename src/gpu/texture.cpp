@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -260,7 +261,7 @@ float DepthTexel(uint32_t fmt, const uint8_t* p) {
 
 std::mutex g_dirty_lock;
 std::unordered_map<uint32_t, uint64_t> g_dirty;
-uint64_t g_epoch = 1;
+std::atomic<uint64_t> g_epoch{1};
 
 }  // namespace
 
@@ -444,6 +445,22 @@ uint64_t DirtyEpoch(uint32_t data) {
     auto it = g_dirty.find(data);
     return it == g_dirty.end() ? 0 : it->second;
 }
+
+static std::atomic<uint32_t> g_streamed{0}, g_streamed_bytes{0};
+void SetStreamed(uint32_t data, uint32_t bytes) {
+    g_streamed_bytes.store(bytes, std::memory_order_relaxed);
+    g_streamed.store(data, std::memory_order_release);
+}
+bool Streamed(uint32_t data) {
+    uint32_t at = g_streamed.load(std::memory_order_acquire);
+    return at && data - at < g_streamed_bytes.load(std::memory_order_relaxed);
+}
+
+static std::atomic<uint64_t> g_waited{0};
+void MarkWaited() { g_waited.fetch_add(1, std::memory_order_acq_rel); }
+uint64_t WaitedCount() { return g_waited.load(std::memory_order_acquire); }
+
+uint64_t DirtyCount() { return g_epoch.load(std::memory_order_acquire); }
 
 bool CopySurfaceMemory(const Surface& src, const Surface& dst, uint32_t count, uint32_t rects, uint32_t points) {
     TextureDesc a, b;

@@ -436,6 +436,13 @@ void TakeCore(int core) {
     LOGR("threads: core %d for this thread alone%s", core, R_SUCCEEDED(rc) ? "" : " (refused)");
 }
 
+std::string Clocks() {
+    char s[80];
+    std::snprintf(s, sizeof(s), "CPU %u MHz, GPU %u MHz, memory %u MHz%s", ClockRate(PcvModuleId_CpuBus) / 1000000,
+                  ClockRate(PcvModuleId_GPU) / 1000000, ClockRate(PcvModuleId_EMC) / 1000000, Docked() ? ", docked" : "");
+    return s;
+}
+
 uint64_t ThreadCpuNs() {
     u64 ticks = 0;
     if (R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, CUR_THREAD_HANDLE, u64(-1)))) return 0;

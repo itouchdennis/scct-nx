@@ -276,10 +276,11 @@ int AddRawBuffer(const State& s, const VertexShader& layout, const VertexShader:
     using namespace kernel;
     const auto& st = s.streams[size_t(in.stream)];
     uint32_t stride = StrideOf(s, layout, in);
-    const uint8_t* data = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(st.vb + kResData))));
+    uint32_t guest = mem::VirtualFromPhysical(R32(st.vb + kResData));
+    const uint8_t* data = static_cast<const uint8_t*>(HostPtr(guest));
     int slot = int(out.buffer_count);
     if (dense) {
-        out.buffers[out.buffer_count++] = {data + size_t(d.first_vertex) * stride, d.span * stride, stride};
+        out.buffers[out.buffer_count++] = {data + size_t(d.first_vertex) * stride, d.span * stride, stride, guest};
     } else {
         auto& g = out.gathered[out.buffer_count];
         GatherVertices(s, d, data, stride, g);

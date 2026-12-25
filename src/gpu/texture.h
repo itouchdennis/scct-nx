@@ -51,6 +51,15 @@ bool CopySurfaceMemory(const Surface& src, const Surface& dst, uint32_t count, u
 // the title locked a resource, the next bind re-uploads it
 void MarkDirty(uint32_t resource);
 uint64_t DirtyEpoch(uint32_t data_va);
+// goes up with every mark: while it stands still no epoch has changed
+uint64_t DirtyCount();
+// the title knows the GPU is past a fence or done with a resource: it may write over memory it has drawn from, without
+// a mark
+void MarkWaited();
+uint64_t WaitedCount();
+// memory written again and again without a mark (DrawVerticesUP's ring): nothing read there is kept
+void SetStreamed(uint32_t data_va, uint32_t bytes);
+bool Streamed(uint32_t data_va);
 
 // vertex declarations and pixel shader constant routing, both follow the XDK's definitions
 void ParseDeclaration(VertexShader& vs);

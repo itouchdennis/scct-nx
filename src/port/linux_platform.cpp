@@ -78,6 +78,7 @@ void SetBootLog(bool) {}
 
 size_t ThreadStackSize() { return 64u << 20; }
 void ThreadStarted() {}
+std::string Clocks() { return {}; }
 uint64_t ThreadCpuNs() {
     timespec ts{};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);

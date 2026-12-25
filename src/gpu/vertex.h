@@ -23,6 +23,7 @@ enum VertexDecode : uint8_t {
 struct VertexBuffer {
     const uint8_t* src = nullptr;
     uint32_t bytes = 0, stride = 0;
+    uint32_t guest = 0;  // the vertex buffer's data address when src is in it, 0 for a copy
 };
 
 // where input register r comes from: host vertex format (a DXGI_FORMAT), buffer, byte offset in the vertex

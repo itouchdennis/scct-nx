@@ -123,6 +123,7 @@ namespace gpu::vk {
     X(vkCmdResetQueryPool)                                                                                            \
     X(vkCmdBeginQuery)                                                                                                \
     X(vkCmdEndQuery)                                                                                                  \
+    X(vkCmdWriteTimestamp)                                                                                            \
     X(vkGetQueryPoolResults)
 
 struct Funcs {
