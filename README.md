@@ -42,6 +42,7 @@ respective owners.
 - [x] the settings in the game's options menu, gyro aiming
 - [x] faster level loads, dialogue boost, core 3 with a forwarder
 - [x] the recompiler and renderer work of Double Agent v0.5.0: less to do for the game's thread, dense smoke and snow cheaper
+- [x] a cheaper render thread: 13% less to do for each draw on the Switch
 - [ ] a whole mission, back to the menu
 - [ ] sound, input, saves
 - [x] the builder image and a first release

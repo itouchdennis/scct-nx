@@ -5,6 +5,23 @@ yourself, from your own copy of the game ([docs/HOW_TO_BUILD.md](docs/HOW_TO_BUI
 scct-nx starts from [scda-nx](https://github.com/itouchdennis/scda-nx) v0.4.9; its changelog has the history of the
 shared code.
 
+## v0.6.0
+The render thread has less to do, and the GPU starts on a frame earlier.
+- **Vertices go to the GPU once a frame.** A level draws the same buffer again for every light and pass, and each draw
+  copied it anew. In the cargo ship's corridor 330 of 2,487 copies a frame are left. A copy is made again as soon as the
+  game locks the buffer or waits for a fence, which it does before it writes over anything it has drawn.
+- **Less checking of textures.** One that has not changed for a while is looked at in samples, and as a whole every
+  eighth frame; before, all of them were read every frame. Constants a draw shares with the one before it are not sent
+  again.
+- **The GPU gets the scene before the port asks the display for an image,** not after it.
+- **How much it brings:** on a Switch OLED the render thread takes 13% less time for each draw (10.8 to 9.4
+  microseconds, both ways in turn in one session over several scenes). That helps where the render thread is what
+  limits the frame rate. In the heaviest scenes it is the GPU, and those run about as before.
+- **Checked** by comparing every copy used again with the game's memory: about 23 million over eleven missions, none of
+  them wrong.
+- **For testing:** the log of a run with `profiling` on has the GPU's time for each frame, what it waited for, and the
+  clocks. `SCDA_REUSE=0` (Linux) turns the reuse off.
+
 ## v0.5.0
 The speed work of Double Agent v0.5.0, carried over to Chaos Theory.
 - **Faster game code.** The game's own code is what limits the frame rate in busy scenes, and the reworked recompiler
